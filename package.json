@@ -9,7 +9,8 @@
     "test": "node --test \"test/*.test.js\"",
     "release": "node deploy/pipeline.js release",
     "status": "node deploy/pipeline.js status",
-    "rollback": "node deploy/pipeline.js rollback production"
+    "rollback": "node deploy/pipeline.js rollback production",
+    "build:web": "node -e \"require('fs').copyFileSync('src/core.js','public/core.js')\""
   },
   "engines": {
     "node": ">=20"
