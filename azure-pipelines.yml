@@ -1,0 +1,190 @@
+# SWIFT-POS release pipeline
+# Follows Figure 3.1 of the report: commit -> build & CI checks -> staging for UAT & sign-off ->
+# migrate & verify data -> release in quiet hours (pilot first, then phased rollout) ->
+# monitor health & KPIs -> stable release, or the release lead rolls back and the root cause is logged.
+
+name: SWIFT-POS $(Date:yyyyMMdd)$(Rev:.r)
+
+trigger:
+  branches:
+    include: [ main ]
+  paths:
+    exclude: [ '*.md', 'vercel.json' ]
+
+pr: none
+
+pool:
+  name: Default            # self-hosted agent on the store server (here: this laptop)
+
+variables:
+  process.clean: false     # store servers keep running after each job ends
+
+stages:
+
+# ---------------------------------------------------------------- 1
+- stage: CI
+  displayName: '1. Build & CI checks'
+  jobs:
+  - job: Build
+    displayName: 'Build release package and run CI checks'
+    steps:
+    - checkout: self
+      clean: true
+    - script: node deploy/pipeline.js commit-info
+      displayName: 'Commit: what is being released'
+    - script: node deploy/pipeline.js syntax
+      displayName: 'CI check 1: syntax check'
+    - script: node deploy/pipeline.js test --junit test-results/unit-integration.xml
+      displayName: 'CI check 2: unit and integration tests'
+    - script: node deploy/security-scan.js --junit test-results/security.xml
+      displayName: 'CI check 3: security scan (OWASP Top 10, secrets, PDPA)'
+    - task: PublishTestResults@2
+      displayName: 'Publish CI test results'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: 'test-results/*.xml'
+        testRunTitle: 'CI: unit, integration and security tests'
+    - script: node deploy/pipeline.js package --out "$(Build.ArtifactStagingDirectory)/release"
+      displayName: 'Build versioned release package'
+    - publish: '$(Build.ArtifactStagingDirectory)/release'
+      artifact: release
+      displayName: 'Publish release artifact'
+
+# ---------------------------------------------------------------- 2
+- stage: Staging
+  displayName: '2. Staging: deploy for UAT & sign-off'
+  dependsOn: CI
+  jobs:
+  - deployment: DeployStaging
+    displayName: 'Deploy to staging and run UAT'
+    environment: SWIFT-POS-Staging
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - download: current
+            artifact: release
+          - script: node deploy/pipeline.js provision staging --data sample
+            displayName: 'Provision staging (infrastructure as code)'
+          - script: node deploy/pipeline.js deploy staging --package "$(Pipeline.Workspace)/release"
+            displayName: 'Deploy + health check + smoke test'
+          - script: node deploy/pipeline.js acceptance staging --junit "$(System.DefaultWorkingDirectory)/test-results/uat.xml"
+            displayName: 'UAT: test cases T01-T03 and performance test'
+          - task: PublishTestResults@2
+            displayName: 'Publish UAT results'
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '$(System.DefaultWorkingDirectory)/test-results/uat.xml'
+              testRunTitle: 'Staging UAT (automated)'
+
+# ---------------------------------------------------------------- 3
+- stage: Migrate
+  displayName: '3. Migrate & verify data'
+  dependsOn: Staging
+  jobs:
+  - job: Migrate
+    displayName: 'Export, clean, map, import to staging (masked), verify'
+    steps:
+    - checkout: self
+    - script: node deploy/pipeline.js migrate staging --mask --out "$(Build.ArtifactStagingDirectory)/migration"
+      displayName: 'Data migration (Section 3.6)'
+    - publish: '$(Build.ArtifactStagingDirectory)/migration'
+      artifact: migration-report
+      displayName: 'Publish migration report'
+
+# ---------------------------------------------------------------- 4a
+- stage: Pilot
+  displayName: '4a. Release to pilot store (Mid Valley)'
+  dependsOn: Migrate
+  jobs:
+  - deployment: DeployPilot
+    displayName: 'Release to the pilot store'
+    environment: SWIFT-POS-Pilot          # approval: UAT sign-off (Operations, Finance, Legal)
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - download: current
+            artifact: release
+          - script: node deploy/pipeline.js window-check pilot
+            displayName: 'Release window: quiet hours, outside peak seasons'
+          - script: node deploy/pipeline.js provision pilot --data migrated
+            displayName: 'Provision pilot (IaC) + import verified data at go-live'
+          - script: node deploy/pipeline.js deploy pilot --package "$(Pipeline.Workspace)/release"
+            displayName: 'Backup data, deploy, health check + smoke test'
+
+# ---------------------------------------------------------------- 4b
+- stage: Production
+  displayName: '4b. Phased rollout to all stores'
+  dependsOn: Pilot
+  jobs:
+  - deployment: DeployProduction
+    displayName: 'Roll out to all stores'
+    environment: SWIFT-POS-Production     # approval: release lead, after the pilot review
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - download: current
+            artifact: release
+          - script: node deploy/pipeline.js window-check production
+            displayName: 'Release window: quiet hours, outside peak seasons'
+          - script: node deploy/pipeline.js provision production --data migrated
+            displayName: 'Provision production (IaC) + import verified data at go-live'
+          - script: node deploy/pipeline.js deploy production --package "$(Pipeline.Workspace)/release"
+            displayName: 'Backup data, deploy, health check + smoke test'
+
+# ---------------------------------------------------------------- 5
+- stage: Monitor
+  displayName: '5. Monitor health & KPIs'
+  dependsOn: Production
+  jobs:
+  - job: Monitor
+    displayName: 'Health check failed or critical issue?'
+    steps:
+    - checkout: self
+    - script: node deploy/pipeline.js monitor
+      displayName: 'Health checks and KPIs: stable release or roll back'
+
+# ---------------------------------------------------------------- 6 (only when something went wrong after release)
+- stage: Rollback
+  displayName: '6. Release lead rolls back to last good version'
+  dependsOn: [ Production, Monitor ]
+  condition: or(eq(dependencies.Monitor.result, 'Failed'), eq(dependencies.Production.result, 'Failed'))
+  jobs:
+  - deployment: Rollback
+    displayName: 'Roll back pilot and production'
+    environment: SWIFT-POS-Production     # the release lead approves the rollback
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - script: node deploy/pipeline.js rollback-release
+            displayName: 'Roll back (POS keeps selling offline during the switch)'
+
+# ---------------------------------------------------------------- 7 (any failure)
+- stage: RootCause
+  displayName: '7. Log root cause, fix and re-test'
+  dependsOn: [ CI, Staging, Migrate, Pilot, Production, Monitor, Rollback ]
+  condition: failed()
+  jobs:
+  - job: Incident
+    displayName: 'Record the incident'
+    steps:
+    - checkout: self
+    - script: node deploy/pipeline.js incident --out "$(Build.ArtifactStagingDirectory)/incident" --run "$(Build.BuildNumber)" --url "$(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)"
+      displayName: 'Write incident record with the root cause'
+    - powershell: ./deploy/azure-work-item.ps1 -Title "$(incidentTitle)" -File "$(incidentFile)"
+      displayName: 'Log it in Azure Boards'
+      continueOnError: true
+      env:
+        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+    - publish: '$(Build.ArtifactStagingDirectory)/incident'
+      artifact: incident
+      displayName: 'Publish incident record'

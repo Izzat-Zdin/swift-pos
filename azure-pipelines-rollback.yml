@@ -1,0 +1,51 @@
+# SWIFT-POS rollback pipeline (report Sections 3.9 and 4.2), run by hand when a store reports a problem.
+# Steps: detect -> decide (approval) -> roll back -> keep selling offline -> verify -> record the lesson.
+
+name: Rollback $(Date:yyyyMMdd)$(Rev:.r)
+
+trigger: none
+pr: none
+
+parameters:
+- name: environment
+  displayName: 'Environment to roll back'
+  type: string
+  default: Production
+  values: [ Production, Pilot, Staging ]
+- name: reason
+  displayName: 'What did the store report?'
+  type: string
+  default: 'Store reported a wrong discount after the release'
+
+pool:
+  name: Default
+
+variables:
+  process.clean: false
+
+stages:
+- stage: Rollback
+  displayName: 'Roll back ${{ parameters.environment }} to the last good version'
+  jobs:
+  - deployment: Rollback
+    displayName: 'Detect, decide, roll back, verify'
+    environment: SWIFT-POS-${{ parameters.environment }}   # approval = the release lead decides
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - script: node deploy/pipeline.js status
+            displayName: '1. Detect: what is running now'
+          - script: node deploy/pipeline.js rollback ${{ lower(parameters.environment) }} --reason "${{ parameters.reason }}"
+            displayName: '2-5. Roll back, keep selling, verify'
+          - script: node deploy/pipeline.js incident --env ${{ lower(parameters.environment) }} --out "$(Build.ArtifactStagingDirectory)/incident" --run "$(Build.BuildNumber)" --url "$(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)"
+            displayName: '6. Record the lesson (incident record)'
+          - powershell: ./deploy/azure-work-item.ps1 -Title "$(incidentTitle)" -File "$(incidentFile)"
+            displayName: 'Log it in Azure Boards'
+            continueOnError: true
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          - publish: '$(Build.ArtifactStagingDirectory)/incident'
+            artifact: incident
+            displayName: 'Publish incident record'
