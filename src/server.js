@@ -298,7 +298,8 @@ async function route(req, res) {
 }
 
 // Used by Vercel (api/index.js) as a serverless function.
-module.exports = { handler: route };
+module.exports = route;
+module.exports.handler = route;
 
 // Run as a normal long-lived server locally and in the deploy pipeline.
 if (require.main === module) {
