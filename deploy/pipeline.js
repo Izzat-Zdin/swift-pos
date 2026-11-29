@@ -148,6 +148,8 @@ async function deployTo(env, version) {
   info('Stopping ' + env + (before.current ? ' v' + before.current : '') + ' (POS terminals keep selling offline)');
   await stopServer(env);
   info('Starting ' + env + ' v' + version + ' on port ' + config(env).port);
+  const logFile = path.join(envDir(env), 'server.log');
+  const logStart = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
   startServer(env, version);
   if (await verify(env, version)) {
     const s = state(env);
@@ -157,9 +159,11 @@ async function deployTo(env, version) {
     history(env, 'DEPLOYED v' + version);
     return true;
   }
-  warn('Last lines of ' + env + ' server log:');
-  const logText = fs.existsSync(path.join(envDir(env), 'server.log')) ? fs.readFileSync(path.join(envDir(env), 'server.log'), 'utf8').trim().split('\n').slice(-6) : [];
-  logText.forEach(function (l) { console.log('      ' + dim(l)); });
+  // Show the cause from this start-up only (the error line, not the whole stack trace).
+  const fresh = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(logStart).split(/\r?\n/) : [];
+  const errors = fresh.filter(function (l) { return /Error\b|Exception/.test(l) && !/^\s+at /.test(l); });
+  warn('Cause from ' + env + ' server log (.deploy/' + env + '/server.log):');
+  (errors.length ? errors.slice(0, 3) : fresh.filter(Boolean).slice(-3)).forEach(function (l) { console.log('      ' + red(l.trim())); });
   await stopServer(env);
   history(env, 'FAILED v' + version);
   if (before.current) {
