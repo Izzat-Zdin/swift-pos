@@ -1,15 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm test",
-  "outputDirectory": "public",
-  "functions": {
-    "api/index.js": {
-      "includeFiles": "{src/**,public/**,config/**,package.json}"
-    }
-  },
-  "rewrites": [
-    { "source": "/health", "destination": "/api/index?__path=health" },
-    { "source": "/core.js", "destination": "/api/index?__path=core.js" },
-    { "source": "/api/:path*", "destination": "/api/index?__path=api/:path*" }
-  ]
+  "outputDirectory": "public"
 }
