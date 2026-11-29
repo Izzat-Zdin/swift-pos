@@ -8,8 +8,14 @@ const seed = require('./seed');
 
 const ROOT = path.join(__dirname, '..');
 const pkg = readJson(path.join(ROOT, 'package.json'), { version: '0.0.0' });
-const build = readJson(path.join(ROOT, 'BUILD.json'), { commit: 'working tree', builtAt: null });
-const APP_ENV = process.env.APP_ENV || 'development';
+// On Vercel: Preview deployments act as STAGING, Production deployments as PRODUCTION.
+const ON_VERCEL = !!process.env.VERCEL;
+const VERCEL_ENVS = { preview: 'staging', production: 'production', development: 'development' };
+const build = readJson(path.join(ROOT, 'BUILD.json'), {
+  commit: ON_VERCEL ? 'vercel ' + (process.env.VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_DEPLOYMENT_ID || '').slice(0, 12) : 'working tree',
+  builtAt: null
+});
+const APP_ENV = process.env.APP_ENV || (ON_VERCEL ? VERCEL_ENVS[process.env.VERCEL_ENV] || 'staging' : 'development');
 
 // Configuration lives outside the code: each environment has its own file.
 const CONFIG_FILE = process.env.CONFIG_FILE || path.join(ROOT, 'config', APP_ENV + '.json');
@@ -18,7 +24,8 @@ const config = Object.assign(
   readJson(CONFIG_FILE, {})
 );
 const PORT = Number(process.env.PORT || config.port);
-const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data', APP_ENV + '.json');
+// Vercel functions can only write to /tmp, which is temporary (reset when the function goes cold).
+const DATA_FILE = process.env.DATA_FILE || (ON_VERCEL ? path.join('/tmp', 'swift-pos-' + APP_ENV + '.json') : path.join(ROOT, 'data', APP_ENV + '.json'));
 const STARTED = Date.now();
 
 function readJson(file, fallback) {
@@ -45,6 +52,15 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 function readBody(req) {
+  // Vercel may have already read the body into req.body.
+  if (ON_VERCEL && req.body !== undefined) {
+    const b = req.body;
+    if (b === null || b === '') return Promise.resolve({});
+    if (Buffer.isBuffer(b) || typeof b === 'string') {
+      try { return Promise.resolve(JSON.parse(b.toString())); } catch (e) { return Promise.reject(bad('Body is not valid JSON')); }
+    }
+    return Promise.resolve(b);
+  }
   return new Promise(function (resolve, reject) {
     let size = 0;
     const chunks = [];
@@ -248,7 +264,9 @@ function serveStatic(res, pathname) {
 // ---------- router ----------
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
-  const p = url.pathname;
+  let p = url.pathname;
+  // On Vercel every path is rewritten to the single function as /api/index?__path=<original path>.
+  if ((p === '/api/index' || p === '/api/index.js') && url.searchParams.has('__path')) p = '/' + url.searchParams.get('__path');
   const m = req.method;
   try {
     if (m === 'GET' && p === '/health') return sendJson(res, 200, health());
@@ -279,8 +297,14 @@ async function route(req, res) {
   }
 }
 
-const server = http.createServer(route);
-server.listen(PORT, function () {
-  console.log('[' + now() + '] SWIFT-POS v' + pkg.version + ' (' + APP_ENV + ') listening on http://localhost:' + PORT);
-});
-process.on('SIGTERM', function () { server.close(function () { process.exit(0); }); });
+// Used by Vercel (api/index.js) as a serverless function.
+module.exports = { handler: route };
+
+// Run as a normal long-lived server locally and in the deploy pipeline.
+if (require.main === module) {
+  const server = http.createServer(route);
+  server.listen(PORT, function () {
+    console.log('[' + now() + '] SWIFT-POS v' + pkg.version + ' (' + APP_ENV + ') listening on http://localhost:' + PORT);
+  });
+  process.on('SIGTERM', function () { server.close(function () { process.exit(0); }); });
+}
