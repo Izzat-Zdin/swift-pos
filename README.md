@@ -8,11 +8,11 @@ Needs only **Node.js 20+**. No packages to install.
 
 | Part | Where | Report section |
 |---|---|---|
-| POS checkout with flexible promotion engine | `public/app.js`, `src/core.js` | 2.3 |
-| Offline selling with cached rules and automatic sync | `public/app.js` | 2.4 |
+| POS checkout with flexible promotion engine | `public/pos.js`, `src/core.js` | 2.3 |
+| Offline selling with cached rules and automatic sync | `public/pos.js` | 2.4 |
 | Omnichannel stock by movements, transfers, alerts | `src/server.js`, `src/core.js` | 2.3, 2.4 |
-| 3-step guided return and exchange wizard | `public/app.js` | 2.3 |
-| Promotion rule builder for head office | `public/app.js` | 2.3 |
+| 3-step guided return and exchange wizard | `public/pos.js` | 2.3 |
+| Promotion rule builder for head office | `public/pos.js` | 2.3 |
 | Environment config kept outside the code | `config/*.json` | 3.3 |
 | Unit and integration tests | `test/` | 3.5 |
 | Pipeline: commit, build, test, staging, approval, production | `deploy/pipeline.js` | 3.4, 3.10 |
