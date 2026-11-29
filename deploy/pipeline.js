@@ -84,7 +84,10 @@ function history(env, msg) {
   const who = IN_AZURE ? 'Azure run ' + (process.env.BUILD_BUILDNUMBER || '') : 'local';
   fs.appendFileSync(path.join(HOME, 'history.log'), new Date().toISOString() + '  ' + env.padEnd(10) + ' ' + msg + '  (' + who + ')\n');
 }
-function stamp() { return new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-'); }
+function stamp() {
+  const d = new Date(), p = function (n) { return String(n).padStart(2, '0'); };
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
 async function getJson(url, opts) {
   const ctl = new AbortController();
   const t = setTimeout(function () { ctl.abort(); }, 3000);
