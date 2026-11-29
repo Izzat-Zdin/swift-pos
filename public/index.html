@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWIFT-POS</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">SWIFT-POS</span>
+    <span class="sub">SellAble prototype</span>
+  </div>
+  <div class="meta">
+    <span id="envBadge" class="badge">…</span>
+    <span id="versionBadge" class="badge ghost">v…</span>
+  </div>
+  <div class="controls">
+    <label class="outlet">Terminal at
+      <select id="outletSelect"></select>
+    </label>
+    <span id="connPill" class="pill">Online</span>
+    <button id="offlineBtn" class="btn small">Simulate offline</button>
+    <button id="syncBtn" class="btn small primary" hidden>Sync now</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="checkout" class="active">Checkout</button>
+  <button data-tab="returns">Returns &amp; Exchange</button>
+  <button data-tab="stock">Omnichannel Stock</button>
+  <button data-tab="promotions">Promotions</button>
+  <button data-tab="sales">Sales Log</button>
+</nav>
+
+<main id="view"></main>
+
+<div id="modal" class="modal" hidden></div>
+<div id="toast" class="toast" hidden></div>
+
+<footer class="foot" id="foot"></footer>
+
+<script src="/core.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

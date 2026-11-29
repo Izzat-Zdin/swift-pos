@@ -1,0 +1,6 @@
+{
+  "port": 3000,
+  "label": "DEVELOPMENT",
+  "color": "#2F5F9E",
+  "lowStockThreshold": 2
+}

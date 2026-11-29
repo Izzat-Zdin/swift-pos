@@ -1,0 +1,6 @@
+{
+  "port": 4001,
+  "label": "STAGING",
+  "color": "#B45309",
+  "lowStockThreshold": 2
+}

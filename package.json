@@ -1,0 +1,17 @@
+{
+  "name": "swift-pos",
+  "version": "1.0.0",
+  "releaseNotes": "First release: express checkout, promotion engine, guided returns, omnichannel stock, offline sync.",
+  "description": "SWIFT-POS prototype for the SellAble case study (BITP3463 Group Project 2)",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "release": "node deploy/pipeline.js release",
+    "status": "node deploy/pipeline.js status",
+    "rollback": "node deploy/pipeline.js rollback production"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

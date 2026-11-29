@@ -1,0 +1,286 @@
+'use strict';
+// SWIFT-POS cloud API + web server (no external dependencies).
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const core = require('./core');
+const seed = require('./seed');
+
+const ROOT = path.join(__dirname, '..');
+const pkg = readJson(path.join(ROOT, 'package.json'), { version: '0.0.0' });
+const build = readJson(path.join(ROOT, 'BUILD.json'), { commit: 'working tree', builtAt: null });
+const APP_ENV = process.env.APP_ENV || 'development';
+
+// Configuration lives outside the code: each environment has its own file.
+const CONFIG_FILE = process.env.CONFIG_FILE || path.join(ROOT, 'config', APP_ENV + '.json');
+const config = Object.assign(
+  { port: 3000, label: 'DEVELOPMENT', color: '#2F5F9E', lowStockThreshold: 2 },
+  readJson(CONFIG_FILE, {})
+);
+const PORT = Number(process.env.PORT || config.port);
+const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data', APP_ENV + '.json');
+const STARTED = Date.now();
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; }
+}
+
+// ---------- database (a JSON file per environment) ----------
+function saveDb(data) {
+  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+  const tmp = DATA_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+  fs.renameSync(tmp, DATA_FILE);
+}
+let db = readJson(DATA_FILE, null);
+if (!db) { db = seed.create(); saveDb(db); }
+
+// ---------- helpers ----------
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+function bad(msg) { return new HttpError(400, msg); }
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+function readBody(req) {
+  return new Promise(function (resolve, reject) {
+    let size = 0;
+    const chunks = [];
+    req.on('data', function (c) {
+      size += c.length;
+      if (size > 1e6) { reject(new HttpError(413, 'Request too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', function () {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(bad('Body is not valid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+function product(sku) { return db.products.find(function (p) { return p.sku === sku; }); }
+function outlet(id) { return db.outlets.find(function (o) { return o.id === id; }); }
+function stockAt(sku, outletId) { return core.stockLevels(db.movements)[sku + '|' + outletId] || 0; }
+function now() { return new Date().toISOString(); }
+function returnedQty(saleId) {
+  const map = {};
+  db.returns.filter(function (r) { return r.saleId === saleId; })
+    .forEach(function (r) { map[r.sku] = (map[r.sku] || 0) + r.qty; });
+  return map;
+}
+
+// ---------- handlers ----------
+function health() {
+  // Smoke test: price a sample sale with the live promotion rules.
+  const sample = core.priceCart([{ sku: db.products[0].sku, qty: 1 }], db.products, db.promotions);
+  if (!(sample.total > 0)) throw new Error('Pricing check failed');
+  return { status: 'ok', env: APP_ENV, version: pkg.version, uptimeSec: Math.round((Date.now() - STARTED) / 1000) };
+}
+
+function info() {
+  return {
+    env: APP_ENV, label: config.label, color: config.color, version: pkg.version,
+    commit: build.commit, builtAt: build.builtAt, releaseNotes: pkg.releaseNotes || ''
+  };
+}
+
+function catalog() {
+  return { outlets: db.outlets, products: db.products, promotions: db.promotions };
+}
+
+function acceptSales(body) {
+  const incoming = Array.isArray(body.sales) ? body.sales : [body];
+  const result = { accepted: [], duplicates: [], rejected: [] };
+  incoming.forEach(function (s) {
+    try {
+      if (!s || typeof s.id !== 'string' || !s.id) throw new Error('Missing receipt number');
+      if (db.sales.some(function (x) { return x.id === s.id; })) { result.duplicates.push(s.id); return; }
+      if (!outlet(s.outlet)) throw new Error('Unknown outlet');
+      if (!Array.isArray(s.lines) || !s.lines.length) throw new Error('Sale has no items');
+      const lines = s.lines.map(function (l) {
+        const p = product(l.sku);
+        if (!p) throw new Error('Unknown SKU ' + l.sku);
+        if (!Number.isInteger(l.qty) || l.qty <= 0) throw new Error('Bad quantity for ' + l.sku);
+        const net = Number(l.net);
+        if (!(net >= 0)) throw new Error('Bad amount for ' + l.sku);
+        return { sku: l.sku, name: p.name, qty: l.qty, unitPrice: Number(l.unitPrice), gross: Number(l.gross), discount: Number(l.discount) || 0, rule: l.rule || null, net: net };
+      });
+      const total = core.round2(lines.reduce(function (t, l) { return t + l.net; }, 0));
+      if (Math.abs(total - Number(s.total)) > 0.01) throw new Error('Total does not match the items');
+      const sale = {
+        id: s.id, outlet: s.outlet, member: s.member || null, payment: s.payment || 'Cash',
+        lines: lines, subtotal: core.round2(lines.reduce(function (t, l) { return t + l.gross; }, 0)),
+        discount: core.round2(lines.reduce(function (t, l) { return t + l.discount; }, 0)), total: total,
+        offline: !!s.offline, createdAt: s.createdAt || now(), syncedAt: now()
+      };
+      db.sales.push(sale);
+      Array.prototype.push.apply(db.movements, core.saleMovements(sale));
+      result.accepted.push(sale.id);
+    } catch (e) {
+      result.rejected.push({ id: s && s.id, error: e.message });
+    }
+  });
+  if (result.accepted.length) saveDb(db);
+  return result;
+}
+
+function getSale(id) {
+  const sale = db.sales.find(function (s) { return s.id.toUpperCase() === String(id).toUpperCase(); });
+  if (!sale) throw new HttpError(404, 'Receipt not found. If it was sold offline, sync that terminal first.');
+  return Object.assign({}, sale, { returned: returnedQty(sale.id) });
+}
+
+function createReturn(body) {
+  const sale = getSale(body.saleId);
+  const qty = Number(body.qty);
+  if (!body.reason) throw bad('Choose a reason for the return');
+  const already = sale.returned[body.sku] || 0;
+  const line = sale.lines.find(function (l) { return l.sku === body.sku; });
+  if (!line) throw bad('Item is not in the original sale');
+  if (!Number.isInteger(qty) || qty <= 0 || qty > line.qty - already) throw bad('Only ' + (line.qty - already) + ' of this item can still be returned');
+  const refund = core.refundFor(sale, body.sku, qty);
+  const at = outlet(body.outlet) ? body.outlet : sale.outlet;
+  const id = 'RX' + (db.returns.length + 1001);
+  const rec = { id: id, saleId: sale.id, sku: body.sku, qty: qty, reason: body.reason, refund: refund, outlet: at, createdAt: now(), exchange: null, balance: -refund };
+  db.movements.push({ sku: body.sku, outlet: at, delta: qty, type: 'RETURN', ref: id, at: rec.createdAt });
+  if (body.exchangeSku) {
+    const p = product(body.exchangeSku);
+    if (!p) throw bad('Unknown exchange item');
+    if (stockAt(p.sku, at) < qty) throw bad('Not enough ' + p.name + ' in stock at this outlet for the exchange');
+    const priced = core.priceCart([{ sku: p.sku, qty: qty }], db.products, db.promotions, { member: !!sale.member });
+    rec.exchange = { sku: p.sku, name: p.name, qty: qty, price: priced.total };
+    rec.balance = core.round2(priced.total - refund);
+    db.movements.push({ sku: p.sku, outlet: at, delta: -qty, type: 'EXCHANGE', ref: id, at: rec.createdAt });
+  }
+  db.returns.push(rec);
+  saveDb(db);
+  return rec;
+}
+
+function stock() {
+  const levels = core.stockLevels(db.movements);
+  const threshold = config.lowStockThreshold;
+  const alerts = [];
+  const rows = db.products.map(function (p) {
+    const byOutlet = {};
+    let total = 0;
+    db.outlets.forEach(function (o) {
+      const q = levels[p.sku + '|' + o.id] || 0;
+      byOutlet[o.id] = q;
+      total += q;
+      if (q < 0) alerts.push({ type: 'negative', sku: p.sku, name: p.name, outlet: o.id, qty: q });
+      else if (q === 0) alerts.push({ type: 'out', sku: p.sku, name: p.name, outlet: o.id, qty: q });
+      else if (q <= threshold) alerts.push({ type: 'low', sku: p.sku, name: p.name, outlet: o.id, qty: q });
+    });
+    return { sku: p.sku, name: p.name, category: p.category, byOutlet: byOutlet, total: total };
+  });
+  const order = { negative: 0, out: 1, low: 2 };
+  alerts.sort(function (a, b) { return order[a.type] - order[b.type]; });
+  return { outlets: db.outlets, rows: rows, alerts: alerts, threshold: threshold, movements: db.movements.slice(-15).reverse() };
+}
+
+function createTransfer(body) {
+  const qty = Number(body.qty);
+  if (!product(body.sku)) throw bad('Choose an item');
+  if (!outlet(body.from) || !outlet(body.to) || body.from === body.to) throw bad('Choose two different outlets');
+  if (!Number.isInteger(qty) || qty <= 0) throw bad('Quantity must be a whole number above zero');
+  if (stockAt(body.sku, body.from) < qty) throw new HttpError(409, 'Not enough stock at ' + body.from);
+  const id = 'TR' + (db.transfers.length + 1001);
+  const at = now();
+  db.transfers.push({ id: id, sku: body.sku, from: body.from, to: body.to, qty: qty, createdAt: at });
+  db.movements.push({ sku: body.sku, outlet: body.from, delta: -qty, type: 'TRANSFER OUT', ref: id, at: at });
+  db.movements.push({ sku: body.sku, outlet: body.to, delta: qty, type: 'TRANSFER IN', ref: id, at: at });
+  saveDb(db);
+  return { id: id };
+}
+
+function createPromotion(body) {
+  const name = String(body.name || '').trim();
+  if (!name) throw bad('Give the promotion a name');
+  const reward = body.reward || {};
+  const value = Number(reward.value);
+  if (reward.type === 'percent' && !(value > 0 && value <= 90)) throw bad('Percent must be between 1 and 90');
+  if (reward.type === 'amount' && !(value > 0)) throw bad('Amount must be above zero');
+  if (reward.type !== 'percent' && reward.type !== 'amount') throw bad('Choose a reward type');
+  const c = body.condition || {};
+  const condition = {};
+  if (c.category) condition.category = String(c.category);
+  if (c.sku) { if (!product(c.sku)) throw bad('Unknown item'); condition.sku = c.sku; }
+  if (Number(c.minQty) > 1) condition.minQty = Math.floor(Number(c.minQty));
+  if (c.memberOnly) condition.memberOnly = true;
+  const rule = {
+    id: 'P' + (db.promotions.length + 1), name: name, active: true, condition: condition,
+    reward: { type: reward.type, value: value },
+    startDate: body.startDate || undefined, endDate: body.endDate || undefined
+  };
+  db.promotions.push(rule);
+  saveDb(db);
+  return rule;
+}
+
+function togglePromotion(id) {
+  const rule = db.promotions.find(function (p) { return p.id === id; });
+  if (!rule) throw new HttpError(404, 'Promotion not found');
+  rule.active = !rule.active;
+  saveDb(db);
+  return rule;
+}
+
+// ---------- static files ----------
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+function serveStatic(res, pathname) {
+  let file;
+  if (pathname === '/core.js') file = path.join(__dirname, 'core.js');
+  else {
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    file = path.normalize(path.join(ROOT, 'public', rel));
+    if (!file.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); return res.end(); }
+  }
+  fs.readFile(file, function (err, data) {
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  });
+}
+
+// ---------- router ----------
+async function route(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  const m = req.method;
+  try {
+    if (m === 'GET' && p === '/health') return sendJson(res, 200, health());
+    if (m === 'GET' && p === '/api/info') return sendJson(res, 200, info());
+    if (m === 'GET' && p === '/api/catalog') return sendJson(res, 200, catalog());
+    if (m === 'POST' && p === '/api/quote') {
+      const b = await readBody(req);
+      return sendJson(res, 200, core.priceCart(b.cart || [], db.products, db.promotions, { member: !!b.member }));
+    }
+    if (m === 'POST' && p === '/api/sales') return sendJson(res, 200, acceptSales(await readBody(req)));
+    if (m === 'GET' && p === '/api/sales') {
+      const o = url.searchParams.get('outlet');
+      const list = db.sales.filter(function (s) { return !o || s.outlet === o; }).slice(-30).reverse();
+      return sendJson(res, 200, list);
+    }
+    if (m === 'GET' && p.startsWith('/api/sales/')) return sendJson(res, 200, getSale(decodeURIComponent(p.slice(11))));
+    if (m === 'POST' && p === '/api/returns') return sendJson(res, 200, createReturn(await readBody(req)));
+    if (m === 'GET' && p === '/api/stock') return sendJson(res, 200, stock());
+    if (m === 'POST' && p === '/api/transfers') return sendJson(res, 200, createTransfer(await readBody(req)));
+    if (m === 'POST' && p === '/api/promotions') return sendJson(res, 200, createPromotion(await readBody(req)));
+    const t = p.match(/^\/api\/promotions\/([^/]+)\/toggle$/);
+    if (m === 'POST' && t) return sendJson(res, 200, togglePromotion(t[1]));
+    if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'Not found' });
+    if (m === 'GET') return serveStatic(res, p);
+    sendJson(res, 405, { error: 'Method not allowed' });
+  } catch (e) {
+    sendJson(res, e.status || 500, { error: e.message || 'Server error' });
+  }
+}
+
+const server = http.createServer(route);
+server.listen(PORT, function () {
+  console.log('[' + now() + '] SWIFT-POS v' + pkg.version + ' (' + APP_ENV + ') listening on http://localhost:' + PORT);
+});
+process.on('SIGTERM', function () { server.close(function () { process.exit(0); }); });
