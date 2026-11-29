@@ -37,6 +37,13 @@ const promotions = [
   { id: 'P3', name: 'Year-End RM30 off Shoes', active: false, condition: { category: 'Shoes' }, reward: { type: 'amount', value: 30 } }
 ];
 
+// Sample (made-up) members for development and staging only.
+const members = [
+  { phone: '0123456789', name: 'Sample Member One', tier: 'Gold', points: 1250 },
+  { phone: '0198765432', name: 'Sample Member Two', tier: 'Silver', points: 420 },
+  { phone: '0171112222', name: 'Sample Member Three', tier: 'Classic', points: 60 }
+];
+
 function create() {
   const at = new Date().toISOString();
   const movements = [];
@@ -46,9 +53,11 @@ function create() {
     });
   });
   return {
+    source: 'sample',
     outlets: JSON.parse(JSON.stringify(outlets)),
     products: JSON.parse(JSON.stringify(products)),
     promotions: JSON.parse(JSON.stringify(promotions)),
+    members: JSON.parse(JSON.stringify(members)),
     movements: movements,
     sales: [],
     returns: [],
@@ -56,4 +65,4 @@ function create() {
   };
 }
 
-module.exports = { create: create };
+module.exports = { create: create, outlets: outlets, promotions: promotions };

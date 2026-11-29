@@ -1,0 +1,19 @@
+{
+  "description": "Who may use each environment (report Table 3.1 and Section 3.2 step 4). Deployments to pilot and production need the release lead's approval in Azure DevOps.",
+  "staging": {
+    "users": ["Developers", "QA testers", "Approved client UAT users"],
+    "data": "Sample data, then masked migrated data (no real personal data)",
+    "deployApproval": "None (automatic after CI passes)"
+  },
+  "pilot": {
+    "users": ["Store staff at Mid Valley Megamall", "Head office", "Support team"],
+    "data": "Live data",
+    "deployApproval": "UAT sign-off by Operations, Finance and Legal"
+  },
+  "production": {
+    "users": ["Store staff at all outlets", "Head office", "Support team"],
+    "data": "Live data",
+    "deployApproval": "Release lead, after the pilot store review"
+  },
+  "auditLog": "Every sale, return, transfer and promotion change is written to the environment's audit log"
+}

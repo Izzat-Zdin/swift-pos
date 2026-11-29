@@ -77,3 +77,29 @@ test('transfer fails when the source outlet does not have enough stock', async f
   const r = await post('/api/transfers', { sku: 'SH-LOAF-BLK-39', from: 'MLK', to: 'MVM', qty: 50 });
   assert.equal(r.status, 409);
 });
+
+test('member sale earns points and the lookup shows them', async function () {
+  const before = await (await fetch(BASE + '/api/members/lookup?phone=012-345%206789')).json();
+  assert.equal(before.found, true);
+  const s = sale('MVM-TEST3'); s.member = '0123456789';
+  await post('/api/sales', { sales: [s] });
+  const after = await (await fetch(BASE + '/api/members/lookup?phone=0123456789')).json();
+  assert.equal(after.points, before.points + 99);
+});
+
+test('metrics report the KPIs from Section 4.4', async function () {
+  const s = sale('MVM-TEST4'); s.durationMs = 30000; s.offline = true; s.createdAt = new Date(Date.now() - 60000).toISOString();
+  await post('/api/sales', { sales: [s] });
+  const m = await (await fetch(BASE + '/api/metrics')).json();
+  assert.ok(m.kpi.uptimeSec >= 0);
+  assert.equal(m.kpi.avgSaleSeconds, 30);
+  assert.ok(m.kpi.avgSyncDelaySeconds >= 59);
+  assert.equal(m.counts.offlineSales, 1);
+});
+
+test('every response carries security headers', async function () {
+  const r = await fetch(BASE + '/');
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(r.headers.get('x-frame-options'), 'DENY');
+  assert.ok(r.headers.get('content-security-policy'));
+});

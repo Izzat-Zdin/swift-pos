@@ -1,0 +1,9 @@
+{
+  "description": "How each field in the legacy POS export maps to SWIFT-POS (Section 3.6, step 3).",
+  "products": { "ITEM_CODE": "sku", "DESCRIPTION": "name", "CATEGORY": "category", "PRICE_RM": "price", "BARCODE": "barcode" },
+  "stock": { "ITEM_CODE": "sku", "BRANCH": "outlet", "QTY_ON_HAND": "qty" },
+  "members": { "PHONE": "phone", "FULL_NAME": "name", "POINTS": "points", "TIER": "tier" },
+  "branches": { "MV01": "MVM", "KL02": "KLCC", "ML03": "MLK", "EC99": "WEB" },
+  "categoryByPrefix": { "SH": "Shoes", "BG": "Bags", "AC": "Accessories" },
+  "defaultTier": "Classic"
+}

@@ -1,0 +1,9 @@
+{
+  "description": "Service levels and KPI limits checked after every release (report Sections 4.4 and 4.5).",
+  "maxAvgSaleSeconds": 120,
+  "rpoMinutes": 15,
+  "rtoMinutes": 60,
+  "warnServerErrorRatePercent": 1,
+  "criticalServerErrorRatePercent": 5,
+  "supportCallsNote": "Support calls per store are tracked in the helpdesk system, not in this prototype."
+}

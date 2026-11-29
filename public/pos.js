@@ -13,7 +13,7 @@
     catalog: load('swift.catalog', null),
     outlet: load('swift.outlet', 'MVM'),
     tab: 'checkout',
-    cart: [], scans: [], member: '', payment: 'Cash',
+    cart: [], scans: [], member: '', memberInfo: null, saleStart: null, payment: 'Cash',
     simOffline: false,       // the "Simulate offline" switch
     reachable: true,         // can we reach the server right now?
     queue: load('swift.queue', []),
@@ -38,7 +38,8 @@
   function OfflineError() { this.message = 'Terminal is offline'; this.offline = true; }
   function api(method, url, body) {
     if (S.simOffline) return Promise.reject(new OfflineError());
-    return fetch(url, { method: method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+    // X-Terminal identifies this till in the server's audit log.
+    return fetch(url, { method: method, headers: { 'Content-Type': 'application/json', 'X-Terminal': 'POS-' + S.outlet }, body: body ? JSON.stringify(body) : undefined })
       .catch(function () { setReachable(false); throw new OfflineError(); })
       .then(function (r) {
         setReachable(true);
@@ -107,13 +108,37 @@
   }
 
   // ---------- CHECKOUT ----------
+  // A phone number counts as a member unless the cloud says it is not one
+  // (offline, the terminal cannot check, so it trusts the cashier).
+  function memberActive() {
+    return !!S.member.trim() && !(S.memberInfo && S.memberInfo.found === false);
+  }
   function priced() {
     if (!S.cart.length) return { lines: [], subtotal: 0, discount: 0, total: 0 };
-    return Core.priceCart(S.cart, S.catalog.products, S.catalog.promotions, { member: !!S.member.trim() });
+    return Core.priceCart(S.cart, S.catalog.products, S.catalog.promotions, { member: memberActive() });
   }
-  function addSku(sku) {
-    sku = String(sku || '').trim().toUpperCase();
-    if (!product(sku)) { toast('Unknown barcode: ' + sku, true); return; }
+  function lookupMember() {
+    S.memberInfo = null;
+    if (!S.member.trim()) { renderView(); return; }
+    if (!online()) { S.memberInfo = { offline: true }; renderView(); return; }
+    api('GET', '/api/members/lookup?phone=' + encodeURIComponent(S.member.trim()))
+      .then(function (r) { S.memberInfo = r; renderView(); })
+      .catch(function () { S.memberInfo = { offline: true }; renderView(); });
+  }
+  function memberLine() {
+    var i = S.memberInfo;
+    if (!S.member.trim() || !i) return '';
+    if (i.offline) return '<div class="small muted">Offline: member will be verified when the sale syncs.</div>';
+    if (!i.found) return '<div class="small" style="color:#B91C1C">Not a member yet. Member prices do not apply.</div>';
+    return '<div class="small" style="color:#15803D"><b>' + esc(i.name) + '</b> · ' + esc(i.tier) + ' member · ' + Number(i.points).toLocaleString() + ' points</div>';
+  }
+  function addSku(code) {
+    code = String(code || '').trim().toUpperCase();
+    // Accept either the item code (SKU) or its EAN-13 barcode.
+    var byBarcode = (S.catalog ? S.catalog.products : []).find(function (p) { return p.barcode && p.barcode === code; });
+    var sku = byBarcode ? byBarcode.sku : code;
+    if (!product(sku)) { toast('Unknown barcode: ' + code, true); return; }
+    if (!S.cart.length) S.saleStart = Date.now();   // time per sale starts at the first scan (KPI)
     var line = S.cart.find(function (l) { return l.sku === sku; });
     if (line) line.qty++; else S.cart.push({ sku: sku, qty: 1 });
     S.scans.push(sku);
@@ -142,16 +167,17 @@
     var p = priced();
     if (!p.lines.length) return;
     var sale = {
-      id: receiptNo(), outlet: S.outlet, member: S.member.trim() || null, payment: S.payment,
+      id: receiptNo(), outlet: S.outlet, member: memberActive() ? S.member.trim() : null, payment: S.payment,
       lines: p.lines, subtotal: p.subtotal, discount: p.discount, total: p.total,
-      createdAt: new Date().toISOString(), offline: false
+      createdAt: new Date().toISOString(), offline: false,
+      durationMs: S.saleStart ? Date.now() - S.saleStart : null
     };
     var queueIt = function () {
       sale.offline = true;
       S.queue.push(sale); save('swift.queue', S.queue);
       showReceipt(sale, true);
     };
-    var finish = function () { S.cart = []; S.scans = []; S.member = ''; renderHeader(); renderView(); };
+    var finish = function () { S.cart = []; S.scans = []; S.member = ''; S.memberInfo = null; S.saleStart = null; renderHeader(); renderView(); };
     if (!online()) { queueIt(); finish(); return; }
     api('POST', '/api/sales', { sales: [sale] }).then(function (r) {
       if (r.rejected.length) { toast(r.rejected[0].error, true); return; }
@@ -204,6 +230,7 @@
         '<div class="row disc"><span>Promotions</span><span>−' + rm(p.discount) + '</span></div>' +
         '<div class="row grand"><span>Total</span><span>' + rm(p.total) + '</span></div></div>' +
         '<label class="f" style="margin-top:12px">Member phone (optional)<input type="text" id="member" placeholder="e.g. 012-3456789" value="' + esc(S.member) + '"></label>' +
+        memberLine() +
         '<div class="row" style="margin:12px 0">' + ['Cash', 'Card', 'DuitNow QR'].map(function (m) {
           return '<button class="btn small pay' + (S.payment === m ? ' sel' : '') + '" data-pay="' + m + '">' + m + '</button>';
         }).join('') + '</div>' +
@@ -217,10 +244,10 @@
     v.querySelectorAll('[data-q]').forEach(function (b) { b.onclick = function () { setQty(b.dataset.sku, Number(b.dataset.q)); }; });
     v.querySelectorAll('[data-pay]').forEach(function (b) { b.onclick = function () { S.payment = b.dataset.pay; renderView(); }; });
     $('#undo').onclick = undoScan;
-    $('#clear').onclick = function () { S.cart = []; S.scans = []; renderView(); };
+    $('#clear').onclick = function () { S.cart = []; S.scans = []; S.saleStart = null; renderView(); };
     var mem = $('#member');
     mem.oninput = function () { S.member = mem.value; };
-    mem.onchange = function () { renderView(); };
+    mem.onchange = lookupMember;
     $('#payBtn').onclick = pay;
   }
 
