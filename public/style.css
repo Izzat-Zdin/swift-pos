@@ -13,6 +13,7 @@
   --bad: #B91C1C;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; font-family: "Segoe UI", Inter, Arial, sans-serif; background: var(--bg); color: var(--text); font-size: 15px; }
 button, input, select { font: inherit; }
 
