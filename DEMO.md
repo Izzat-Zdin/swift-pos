@@ -161,3 +161,23 @@ node deploy/pipeline.js history
 | Data disimpan berasingan, kekal selepas rollback | 3.6, 4.5 |
 | `history.log` | 4.3 audit logs |
 | `.github/workflows/ci.yml`, `Dockerfile` | 1.3 CI/CD, containers |
+
+---
+
+## Bonus: versi cloud di Vercel
+
+Link public (production): **https://swift-pos-kappa.vercel.app**
+
+Vercel ada dua jenis deployment, dan ia padan dengan environment dalam report:
+
+| Vercel | Dalam app | Arahan |
+|---|---|---|
+| Preview | STAGING (badge oren) | `vercel deploy` |
+| Production | PRODUCTION (badge hijau) | `vercel deploy --prod` |
+
+- Setiap deploy jalankan `npm test` dulu. Kalau test gagal, Vercel batalkan build.
+- Rollback production ke deployment sebelum: `vercel rollback` (atau butang *Instant Rollback* di dashboard Vercel).
+- Senarai semua deployment: `vercel ls`
+- Link Preview dilindungi login Vercel. Buka masa dah login, atau guna `vercel curl <link>`.
+
+**Had:** Vercel serverless tak ada database kekal dalam projek ni. Data jualan disimpan dalam `/tmp` dan akan **reset ke stok asal** bila function tak digunakan beberapa minit. Jadi demo pipeline penuh (test sekat kod rosak, health check, auto-rollback) tetap guna versi local di atas.
