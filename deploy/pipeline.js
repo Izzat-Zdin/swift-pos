@@ -2,7 +2,7 @@
 'use strict';
 /*
  SWIFT-POS deployment tool. Every command is one step of the report's procedure (Sections 3 and 4).
- Azure Pipelines (azure-pipelines.yml) calls these commands; you can also run them by hand.
+ GitHub Actions (.github/workflows/release.yml) calls these commands; you can also run them by hand.
 
  Build & CI (3.4, 3.5)
    commit-info                         show the commit being released
@@ -22,7 +22,7 @@
    incident [--env e] [--reason text] [--out dir]   record the root cause (incident report)
    backup <env> | restore <env> [file] data backup and restore
  Housekeeping
-   release [--approve]                 run the whole procedure locally (same order as Azure)
+   release [--approve]                 run the whole procedure locally (same order as GitHub Actions)
    status | history | start | stop | teardown --yes
 
  Environments: staging (port 4001), pilot (4002), production (4000).
@@ -38,23 +38,29 @@ const migration = require('./migrate');
 const ROOT = path.join(__dirname, '..');
 const HOME = process.env.SWIFTPOS_HOME || path.join(os.homedir(), 'SwiftPOS');
 const RELEASES = path.join(HOME, 'releases');
-const ENVS = ['staging', 'pilot', 'production'];
+// Table 3.1 of the report: development, staging and production. Production is released
+// to the pilot store first, then to all stores (Section 3.7).
+const ENVS = ['development', 'staging', 'pilot', 'production'];
 const LIVE = ['pilot', 'production'];
-const IN_AZURE = /^true$/i.test(process.env.TF_BUILD || '');
+const IN_CI = /^true$/i.test(process.env.GITHUB_ACTIONS || '');
 
-// ---------- output (plain text locally, rich markers in Azure Pipelines logs) ----------
+// ---------- output (plain text locally, annotations and job summaries in GitHub Actions) ----------
 const tty = process.stdout.isTTY;
 const col = function (code) { return function (s) { return tty ? '\x1b[' + code + 'm' + s + '\x1b[0m' : s; }; };
 const bold = col('1'), green = col('32'), red = col('31'), yellow = col('33'), cyan = col('36'), dim = col('2');
 const oneLine = function (s) { return String(s).replace(/[\r\n]+/g, ' '); };
-function heading(t) { console.log(IN_AZURE ? '##[section]' + t : '\n' + cyan(bold(t))); }
-function group(t) { console.log(IN_AZURE ? '##[group]' + t : dim('  -- ' + t)); }
-function endgroup() { if (IN_AZURE) console.log('##[endgroup]'); }
+function heading(t) { console.log('\n' + cyan(bold(t))); }
+function group(t) { console.log(IN_CI ? '::group::' + t : dim('  -- ' + t)); }
+function endgroup() { if (IN_CI) console.log('::endgroup::'); }
 function ok(m) { console.log('  ' + green('OK  ') + m); }
 function info(m) { console.log('  ' + dim('..  ') + m); }
-function warn(m) { console.log('  ' + yellow('!!  ') + m); if (IN_AZURE) console.log('##vso[task.logissue type=warning]' + oneLine(m)); }
+function warn(m) { console.log('  ' + yellow('!!  ') + m); if (IN_CI) console.log('::warning::' + oneLine(m)); }
 function failMsg(m) { console.log('  ' + red('XX  ') + m); }
-function uploadSummary(file) { if (IN_AZURE) console.log('##vso[task.uploadsummary]' + path.resolve(file)); }
+// Shows a markdown report on the GitHub Actions run summary page.
+function summaryMd(text) {
+  if (IN_CI && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + '\n\n');
+}
+function uploadSummary(file) { summaryMd(fs.readFileSync(file, 'utf8')); }
 class PipelineError extends Error {}
 function stop(m) { throw new PipelineError(m); }
 
@@ -81,7 +87,7 @@ function state(env) { return readJson(path.join(envDir(env), 'state.json'), { cu
 function setState(env, s) { writeJson(path.join(envDir(env), 'state.json'), s); }
 function history(env, msg) {
   fs.mkdirSync(HOME, { recursive: true });
-  const who = IN_AZURE ? 'Azure run ' + (process.env.BUILD_BUILDNUMBER || '') : 'local';
+  const who = IN_CI ? 'GitHub Actions run #' + (process.env.GITHUB_RUN_NUMBER || '') : 'local';
   fs.appendFileSync(path.join(HOME, 'history.log'), new Date().toISOString() + '  ' + env.padEnd(10) + ' ' + msg + '  (' + who + ')\n');
 }
 function stamp() {
@@ -147,6 +153,17 @@ function test(args) {
   }
   nodeArgs.push('test/*.test.js');
   const r = spawnSync(process.execPath, nodeArgs, { cwd: ROOT, stdio: 'inherit' });
+  if (junit && fs.existsSync(junit)) {
+    // List every test on the GitHub Actions run summary page.
+    const xml = fs.readFileSync(junit, 'utf8');
+    const cases = [];
+    const re = /<testcase name="([^"]*)"[^>]*?(\/>|>([\s\S]*?)<\/testcase>)/g;
+    let m;
+    while ((m = re.exec(xml))) cases.push({ name: m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'), failed: /<failure/.test(m[3] || '') });
+    const failed = cases.filter(function (c) { return c.failed; }).length;
+    summaryMd(['### Unit and integration tests: ' + (cases.length - failed) + ' of ' + cases.length + ' passed', '', '| Result | Test |', '|---|---|']
+      .concat(cases.map(function (c) { return '| ' + (c.failed ? '❌ failed' : '✅ passed') + ' | ' + c.name + ' |'; })).join('\n'));
+  }
   if (r.status !== 0) stop('Automated tests failed. Nothing will be deployed.');
   ok('All automated tests passed' + (junit ? ' (results: ' + junit + ')' : ''));
 }
@@ -167,12 +184,11 @@ function pack(args) {
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(out, 'package.json'));
   const build = {
     version: version, commit: commit, builtAt: new Date().toISOString(),
-    run: process.env.BUILD_BUILDNUMBER || 'local', builtBy: IN_AZURE ? 'Azure Pipelines' : os.userInfo().username
+    run: process.env.GITHUB_RUN_NUMBER ? 'GitHub run #' + process.env.GITHUB_RUN_NUMBER : 'local', builtBy: IN_CI ? 'GitHub Actions' : os.userInfo().username
   };
   writeJson(path.join(out, 'BUILD.json'), build);
   ok('Release package v' + version + ' (commit ' + commit + ') built at ' + out);
   info('The same package is deployed to staging, the pilot store and production ("build once, deploy many")');
-  if (IN_AZURE) console.log('##vso[build.updatebuildnumber]SWIFT-POS v' + version + ' (' + (process.env.BUILD_BUILDNUMBER || 'run') + ')');
   return out;
 }
 
@@ -219,8 +235,8 @@ function startServer(env, version) {
     DATA_FILE: dataFile(env),
     AUDIT_FILE: path.join(envDir(env), 'logs', 'audit.log')
   });
-  // Keep the store server running after the Azure Pipelines job ends.
-  Object.keys(childEnv).forEach(function (k) { if (/^VSTS_PROCESS_LOOKUP_ID$/i.test(k)) delete childEnv[k]; });
+  // Keep the store server running after the CI job ends (the runner otherwise stops processes it started).
+  Object.keys(childEnv).forEach(function (k) { if (/^(RUNNER_TRACKING_ID|VSTS_PROCESS_LOOKUP_ID)$/i.test(k)) delete childEnv[k]; });
   const out = fs.openSync(logFile(env), 'a');
   const child = spawn(process.execPath, [path.join(dir, 'src', 'server.js')], {
     cwd: dir, env: childEnv, detached: true, windowsHide: true, stdio: ['ignore', out, out]
@@ -316,7 +332,7 @@ async function deployCmd(env, args) {
 // ======================================================================
 async function provision(env, args) {
   checkEnv(env);
-  const dataKind = opt(args, '--data', env === 'staging' ? 'sample' : 'migrated');
+  const dataKind = opt(args, '--data', LIVE.indexOf(env) >= 0 ? 'migrated' : 'sample');
   heading('Provision ' + env.toUpperCase() + ' (infrastructure as code: same script for every environment)');
   const conf = config(env);
 
@@ -474,7 +490,7 @@ async function migrateCmd(env, args) {
 
   fs.mkdirSync(out, { recursive: true });
   const md = ['# Data migration report (Section 3.6)', '',
-    '**Target:** ' + env + (masked ? ' (personal data masked)' : '') + ' · **Run:** ' + (process.env.BUILD_BUILDNUMBER || 'local') + ' · **Date:** ' + new Date().toLocaleString(), '',
+    '**Target:** ' + env + (masked ? ' (personal data masked)' : '') + ' · **Run:** ' + (process.env.GITHUB_RUN_NUMBER ? 'GitHub run #' + process.env.GITHUB_RUN_NUMBER : 'local') + ' · **Date:** ' + new Date().toLocaleString(), '',
     '| Step | Result |', '|---|---|',
     '| 1. Export | ' + rep.steps[0].detail + ' |',
     '| 2. Clean | ' + rep.issues.length + ' problems fixed |',
@@ -569,7 +585,7 @@ async function rollback(env, args) {
   const from = s.current, to = s.previous;
   const h = await health(env);
   info('1. Detect: ' + env + ' runs v' + from + (h ? ' (health: ok)' : ' (health: NOT answering)') + '. Reported problem: ' + reason);
-  info('2. Decide: ' + (IN_AZURE ? 'the release lead approved this rollback in Azure DevOps' : 'release lead decision'));
+  info('2. Decide: ' + (IN_CI ? 'the release lead approved this rollback in GitHub (production environment approval)' : 'release lead decision'));
   let salesBefore = null;
   try { salesBefore = (await getJson(baseUrl(env) + '/api/metrics')).body.counts.sales; } catch (e) { /* server may be down */ }
   backup(env, 'before-rollback-from-v' + from);
@@ -598,7 +614,7 @@ async function rollbackRelease(args) {
   if (!done) info('No environment is running v' + release + ' (already rolled back automatically).');
 }
 
-function incident(args) {
+async function incident(args) {
   const env = opt(args, '--env');
   const reason = opt(args, '--reason');
   const out = path.resolve(opt(args, '--out', path.join(HOME, 'incidents')));
@@ -610,12 +626,12 @@ function incident(args) {
   let what = 'Deployment problem';
   if (fresh && fresh.stage === 'deploy') what = 'Release v' + fresh.version + ' failed its health check in ' + fresh.env + ' and was rolled back automatically';
   else if (fresh && fresh.stage === 'monitor') what = 'Release v' + fresh.version + ' failed the post-release health check';
-  else if (fresh && fresh.stage === 'rollback') what = 'Problem reported in ' + fresh.env + ' on v' + fresh.version + '; rolled back to v' + fresh.rolledBackTo;
+  else if (fresh && fresh.stage === 'rollback' && fresh.rolledBackTo) what = 'Problem reported in ' + fresh.env + ' on v' + fresh.version + '; rolled back to v' + fresh.rolledBackTo;
   else if (fresh) what = 'Pipeline step "' + fresh.stage + '" failed' + (fresh.env ? ' (' + fresh.env + ')' : '');
-  if (reason && !(fresh && fresh.stage === 'rollback')) what = reason + (fresh ? ' (' + what + ')' : '');
+  if (reason && !(fresh && fresh.stage === 'rollback' && fresh.rolledBackTo)) what = reason + (fresh ? ' (' + what + ')' : '');
   const title = 'Incident: ' + what + (fresh && fresh.cause && fresh.cause[0] ? ' (' + String(fresh.cause[0]).slice(0, 80) + ')' : '');
   const md = ['# ' + title, '',
-    '**When:** ' + new Date().toLocaleString() + ' · **Run:** ' + (opt(args, '--run') || process.env.BUILD_BUILDNUMBER || 'local') + (opt(args, '--url') ? ' · [Pipeline run](' + opt(args, '--url') + ')' : ''), '',
+    '**When:** ' + new Date().toLocaleString() + ' · **Run:** ' + (opt(args, '--run') || (process.env.GITHUB_RUN_NUMBER ? 'GitHub run #' + process.env.GITHUB_RUN_NUMBER : 'local')) + (opt(args, '--url') ? ' · [Pipeline run](' + opt(args, '--url') + ')' : ''), '',
     '## What happened', '', '- ' + what].concat(fresh ? ['- Environment: ' + fresh.env, '- Version: v' + fresh.version] : [])
     .concat(['', '## Root cause (from the logs)', ''])
     .concat(fresh && fresh.cause && fresh.cause.length ? fresh.cause.map(function (c) { return '    ' + c; }) : ['    Not captured automatically. Describe it here.'])
@@ -630,12 +646,25 @@ function incident(args) {
   fs.writeFileSync(file, md.join('\n'));
   fs.appendFileSync(path.join(HOME, 'incidents.log'), new Date().toISOString() + '  ' + title + '\n');
   uploadSummary(file);
-  if (IN_AZURE) {
-    console.log('##vso[task.setvariable variable=incidentTitle]' + oneLine(title).slice(0, 250));
-    console.log('##vso[task.setvariable variable=incidentFile]' + file);
-  }
   ok('Incident recorded: ' + title);
+  if (flag(args, '--github-issue')) await githubIssue(title.slice(0, 250), fs.readFileSync(file, 'utf8'));
   info('File: ' + file);
+}
+
+// Logs the root cause as a GitHub issue (Figure 3.1: "log root cause"), using the run's own token.
+async function githubIssue(title, body) {
+  const token = process.env.GITHUB_TOKEN, repo = process.env.GITHUB_REPOSITORY;
+  if (!token || !repo) { warn('No GITHUB_TOKEN/GITHUB_REPOSITORY: GitHub issue not created'); return; }
+  try {
+    const r = await fetch((process.env.GITHUB_API_URL || 'https://api.github.com') + '/repos/' + repo + '/issues', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'swift-pos-pipeline' },
+      body: JSON.stringify({ title: title, body: body, labels: ['incident'] })
+    });
+    const j = await r.json().catch(function () { return {}; });
+    if (r.status === 201) { ok('Root cause logged as GitHub issue #' + j.number + ': ' + j.html_url); summaryMd('**Incident logged:** [issue #' + j.number + '](' + j.html_url + ')'); }
+    else warn('Could not create the GitHub issue (HTTP ' + r.status + ')');
+  } catch (e) { warn('Could not create the GitHub issue: ' + e.message); }
 }
 
 async function restore(env, args) {
@@ -695,7 +724,7 @@ async function release(args) {
   const approve = flag(args, '--approve');
   const version = pkgVersion();
   const T = 6;
-  console.log(bold('\nSWIFT-POS release v' + version + ' (local run of the Azure pipeline)'));
+  console.log(bold('\nSWIFT-POS release v' + version + ' (local run of the GitHub Actions workflow)'));
   const gate = async function (question) {
     if (approve) { ok('Approved (--approve): ' + question); return; }
     if (!process.stdin.isTTY) stop('Approval needed: ' + question + ' Re-run with --approve.');
@@ -710,6 +739,8 @@ async function release(args) {
   const pkgDir = pack([]);
   heading('[3/' + T + '] Staging + UAT');
   install(pkgDir);
+  await provision('development', ['--data', 'sample']);
+  if (!(await deployTo('development', version))) stop('Development deployment failed. Nothing else was touched.');
   await provision('staging', ['--data', 'sample']);
   if (!(await deployTo('staging', version))) stop('Staging deployment failed. Production was not touched.');
   acceptance('staging', []);
@@ -731,7 +762,7 @@ async function release(args) {
     failMsg(e.message);
     await gate('Release lead: roll back v' + version + '?');
     await rollbackRelease(['--release', version]);
-    incident([]);
+    await incident([]);
     stop('Release v' + version + ' was rolled back.');
   }
   console.log('\n' + green(bold('Release v' + version + ' completed: staging, pilot store and production are healthy.')) + '\n');
@@ -754,7 +785,7 @@ async function main() {
     else if (cmd === 'monitor') await monitor(rest);
     else if (cmd === 'rollback') await rollback(a || 'production', rest2);
     else if (cmd === 'rollback-release') await rollbackRelease(rest);
-    else if (cmd === 'incident') incident(rest);
+    else if (cmd === 'incident') await incident(rest);
     else if (cmd === 'backup') { checkEnv(a); backup(a, 'manual'); }
     else if (cmd === 'restore') await restore(a, rest2);
     else if (cmd === 'release') await release(rest);
@@ -772,7 +803,7 @@ async function main() {
       if (!last || Date.now() - Date.parse(last.at) > 5000) {
         try { writeJson(path.join(HOME, 'last-failure.json'), { at: new Date().toISOString(), env: ENVS.indexOf(a) >= 0 ? a : null, version: pkgVersion(), stage: cmd, cause: [e.message] }); } catch (x) { /* ignore */ }
       }
-      if (IN_AZURE) console.log('##vso[task.logissue type=error]' + oneLine(e.message));
+      if (IN_CI) console.log('::error::' + oneLine(e.message));
       process.exit(1);
     }
     throw e;

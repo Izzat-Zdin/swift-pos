@@ -1,0 +1,158 @@
+# SWIFT-POS release pipeline (GitHub Actions)
+# Follows Figure 3.1 and Table 3.1 of the report:
+#   commit -> build & CI checks -> DEVELOPMENT -> STAGING (UAT, migrate & verify data)
+#   -> approval -> PRODUCTION (pilot store first, then all stores, in quiet hours)
+#   -> monitor health & KPIs -> stable release, or the release lead rolls back and the root cause is logged.
+
+name: SWIFT-POS Release
+run-name: "Release: ${{ github.event.head_commit.message || 'manual run' }}"
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md', 'vercel.json' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: swift-pos-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: cmd
+
+jobs:
+  # ------------------------------------------------------------- 1
+  ci:
+    name: "1. Build & CI checks"
+    runs-on: [ self-hosted, windows ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Commit: what is being released"
+        run: node deploy/pipeline.js commit-info
+      - name: "CI check 1: syntax check"
+        run: node deploy/pipeline.js syntax
+      - name: "CI check 2: unit and integration tests"
+        run: node deploy/pipeline.js test --junit test-results/unit-integration.xml
+      - name: "CI check 3: security scan (OWASP Top 10, secrets, PDPA)"
+        run: node deploy/security-scan.js --junit test-results/security.xml
+      - name: Build versioned release package
+        run: node deploy/pipeline.js package --out release
+      - name: Publish release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release
+
+  # ------------------------------------------------------------- 2
+  development:
+    name: "2. Deploy to Development"
+    needs: ci
+    runs-on: [ self-hosted, windows ]
+    environment:
+      name: development
+      url: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Provision development (infrastructure as code)
+        run: node deploy/pipeline.js provision development --data sample
+      - name: Deploy + health check + smoke test
+        run: node deploy/pipeline.js deploy development --package release
+
+  # ------------------------------------------------------------- 3
+  staging:
+    name: "3. Staging: UAT, migrate & verify data"
+    needs: development
+    runs-on: [ self-hosted, windows ]
+    environment:
+      name: staging
+      url: http://localhost:4001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Provision staging (infrastructure as code)
+        run: node deploy/pipeline.js provision staging --data sample
+      - name: Deploy + health check + smoke test
+        run: node deploy/pipeline.js deploy staging --package release
+      - name: "UAT: test cases T01-T03 and performance test"
+        run: node deploy/pipeline.js acceptance staging --junit test-results/uat.xml
+      - name: "Data migration: export, clean, map, import (masked), verify"
+        run: node deploy/pipeline.js migrate staging --mask --out migration
+      - name: Publish migration report
+        uses: actions/upload-artifact@v4
+        with:
+          name: migration-report
+          path: migration
+
+  # ------------------------------------------------------------- 4 (needs approval)
+  production:
+    name: "4. Production: pilot store, then all stores"
+    needs: staging
+    runs-on: [ self-hosted, windows ]
+    environment:
+      name: production          # required reviewer = release lead (UAT sign-off)
+      url: http://localhost:4000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "Release window: quiet hours, outside peak seasons"
+        run: node deploy/pipeline.js window-check production
+      - name: "Pilot store (Mid Valley): provision + import verified data at go-live"
+        run: node deploy/pipeline.js provision pilot --data migrated
+      - name: "Pilot store: backup, deploy, health check"
+        run: node deploy/pipeline.js deploy pilot --package release
+      - name: "All stores: provision + import verified data at go-live"
+        run: node deploy/pipeline.js provision production --data migrated
+      - name: "All stores: backup, deploy, health check"
+        run: node deploy/pipeline.js deploy production --package release
+
+  # ------------------------------------------------------------- 5
+  monitor:
+    name: "5. Monitor health & KPIs"
+    needs: production
+    runs-on: [ self-hosted, windows ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Health check failed or critical issue?"
+        run: node deploy/pipeline.js monitor
+
+  # ------------------------------------------------------------- 6 (only if something failed after release)
+  rollback:
+    name: "6. Release lead rolls back"
+    needs: [ production, monitor ]
+    if: ${{ always() && (needs.production.result == 'failure' || needs.monitor.result == 'failure') }}
+    runs-on: [ self-hosted, windows ]
+    environment:
+      name: production          # the release lead approves the rollback
+      url: http://localhost:4000
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Roll back pilot and production (stores keep selling offline)"
+        run: node deploy/pipeline.js rollback-release
+
+  # ------------------------------------------------------------- 7 (any failure)
+  root-cause:
+    name: "7. Log root cause"
+    needs: [ ci, development, staging, production, monitor, rollback ]
+    if: ${{ always() && contains(needs.*.result, 'failure') }}
+    runs-on: [ self-hosted, windows ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Record the incident as a GitHub issue"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/pipeline.js incident --github-issue --out incident --url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

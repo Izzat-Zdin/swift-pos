@@ -119,6 +119,10 @@ function saleFrom(quote, id, extra) {
     fs.mkdirSync(path.dirname(path.resolve(JUNIT)), { recursive: true });
     fs.writeFileSync(JUNIT, xml);
   }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, ['### ' + SUITE + ' (Table 3.2 test cases)', '', '| Result | Test | Detail |', '|---|---|---|']
+      .concat(results.map(function (r) { return '| ' + (r.skipped ? '⏭ skipped' : r.ok ? '✅ passed' : '❌ failed') + ' | ' + r.id + ' ' + r.name + ' | ' + r.note + ' |'; })).join('\n') + '\n\n');
+  }
   const failed = results.filter(function (r) { return !r.ok; });
   console.log(failed.length ? '\n' + failed.length + ' acceptance test(s) failed' : '\nAll acceptance tests passed');
   process.exit(failed.length ? 1 : 0);

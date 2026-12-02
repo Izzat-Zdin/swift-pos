@@ -123,6 +123,10 @@ function raw(method, p, body, headers) {
     fs.mkdirSync(path.dirname(path.resolve(JUNIT)), { recursive: true });
     fs.writeFileSync(JUNIT, xml);
   }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, ['### Security scan (OWASP Top 10, secrets, PDPA)', '', '| Result | Check | Detail |', '|---|---|---|']
+      .concat(results.map(function (r) { return '| ' + (r.ok ? '✅ passed' : '❌ failed') + ' | ' + r.id + ' ' + r.name + ' | ' + r.note + ' |'; })).join('\n') + '\n\n');
+  }
   const failed = results.filter(function (r) { return !r.ok; }).length;
   console.log(failed ? failed + ' security check(s) failed' : 'All ' + results.length + ' security checks passed');
   process.exit(failed ? 1 : 0);

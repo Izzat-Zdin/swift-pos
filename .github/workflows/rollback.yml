@@ -1,0 +1,46 @@
+# SWIFT-POS rollback (report Sections 3.9 and 4.2), run by hand when a store reports a problem.
+# detect -> decide (approval) -> roll back -> keep selling offline -> verify -> record the lesson
+
+name: SWIFT-POS Rollback
+run-name: "Rollback ${{ inputs.environment }}: ${{ inputs.reason }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back
+        type: choice
+        options: [ production, pilot, staging, development ]
+        default: production
+      reason:
+        description: What did the store report?
+        type: string
+        default: Store reported a wrong discount after the release
+
+permissions:
+  contents: read
+  issues: write
+
+defaults:
+  run:
+    shell: cmd
+
+jobs:
+  rollback:
+    name: "Roll back ${{ inputs.environment }} to the last good version"
+    runs-on: [ self-hosted, windows ]
+    # Pilot and production need the release lead's approval.
+    environment:
+      name: ${{ (inputs.environment == 'production' || inputs.environment == 'pilot') && 'production' || inputs.environment }}
+    env:
+      TARGET: ${{ inputs.environment }}
+      REASON: ${{ inputs.reason }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: "1. Detect: what is running now"
+        run: node deploy/pipeline.js status
+      - name: "2-5. Roll back, keep selling offline, verify"
+        run: node deploy/pipeline.js rollback %TARGET% --reason "%REASON%"
+      - name: "6. Record the lesson (GitHub issue)"
+        run: node deploy/pipeline.js incident --env %TARGET% --github-issue --out incident --url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
