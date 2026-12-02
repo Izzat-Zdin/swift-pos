@@ -1,7 +1,7 @@
 {
   "name": "swift-pos",
-  "version": "1.0.0",
-  "releaseNotes": "First release: express checkout, promotion engine, guided returns, omnichannel stock, offline sync.",
+  "version": "1.1.0",
+  "releaseNotes": "Raya Sale 2027 banner on the POS.",
   "description": "SWIFT-POS prototype for the SellAble case study (BITP3463 Group Project 2)",
   "private": true,
   "scripts": {
